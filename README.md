@@ -2,7 +2,7 @@
 
 A cross-platform desktop application for controlling LEGO trains and motorized devices over Bluetooth Low Energy (BLE).
 
-Built with [Avalonia UI](https://avaloniaui.net/) and .NET 9 — runs on **Windows**, **macOS**, and **Linux**.
+Built with [Avalonia UI](https://avaloniaui.net/) and .NET 10 — runs on **Windows**, **macOS**, and **Linux**.
 
 ## Features
 
@@ -19,7 +19,8 @@ Built with [Avalonia UI](https://avaloniaui.net/) and .NET 9 — runs on **Windo
 ```
 BAP.sln
 ├── src/BAP.Core        Domain models, interfaces, DI registration
-├── src/BAP.Ble         BLE protocols, hub connections, scripting engine
+├── src/BAP.Ble         BLE protocols, hub manager, command queue, scripting engine
+├── src/BAP.Ble.Windows Bluetooth adapter for Windows
 ├── src/BAP.Desktop     Avalonia UI with MVVM (CommunityToolkit.Mvvm)
 └── tests/BAP.Tests     xUnit unit tests
 ```
@@ -30,7 +31,7 @@ Clean architecture with dependency injection. Protocol implementations are behin
 
 ### Prerequisites
 
-- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
 
 ### Build & Run
 
@@ -45,9 +46,21 @@ dotnet build BAP.sln
 # Run
 dotnet run --project src/BAP.Desktop
 
+# Run without any hardware, using pretend hubs
+dotnet run --project src/BAP.Desktop -- --simulated-hubs
+
 # Test
 dotnet test BAP.sln
 ```
+
+Connecting to real hubs needs Windows 10 version 2004 or later. On macOS and Linux only the simulated hubs work.
+
+Programs, scripts and self-driving are not connected to real hubs yet. Speed sliders, lights, track switches and sensors are.
+
+### Stop everything
+
+Press **Space** or the red button to stop every train and switch. Nothing moves again until you press **Resume**.
+If a hub is out of Bluetooth range it can't be told to stop, and the console says so.
 
 ### Publish (Self-Contained)
 
@@ -106,7 +119,7 @@ The original WinForms application (V1.5, .NET Framework 4.6.1) source code is pr
 ## Version History
 
 ### V2.0.0 — Modernization
-- Migrated from .NET Framework 4.6.1 to .NET 9
+- Migrated from .NET Framework 4.6.1 to .NET 10
 - Replaced WinForms with Avalonia UI (cross-platform)
 - Clean architecture: BAP.Core / BAP.Ble / BAP.Desktop / BAP.Tests
 - Replaced BinaryFormatter with System.Text.Json

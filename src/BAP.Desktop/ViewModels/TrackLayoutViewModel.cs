@@ -132,7 +132,7 @@ public partial class TrackPathViewModel : ObservableObject
 
 public partial class TrackLayoutViewModel : ObservableObject
 {
-    private readonly SectionsModel _sections;
+    private SectionsModel _sections;
     private readonly ConsoleViewModel _console;
 
     private static readonly string[] PathColors = ["#5B8DEF", "#22D3EE", "#10B981", "#FBBF24", "#EF4444", "#A78BFA"];
@@ -164,6 +164,19 @@ public partial class TrackLayoutViewModel : ObservableObject
     {
         _sections = sections;
         _console = console;
+    }
+
+    public void UseSections(SectionsModel sections)
+    {
+        RemoveAllTrains();
+        SelectNode(null);
+        _sections = sections;
+        RebuildLayout();
+    }
+
+    public void StopTrains()
+    {
+        if (IsSimulationRunning) StopSimulation();
     }
 
     public void SelectNode(TrackNodeViewModel? node)

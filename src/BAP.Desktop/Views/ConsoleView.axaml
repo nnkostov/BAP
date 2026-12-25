@@ -22,22 +22,28 @@
         </Border>
 
         <!-- Log entries -->
-        <ListBox ItemsSource="{Binding Entries}" Background="#08081A"
+        <ListBox x:Name="Log" ItemsSource="{Binding Entries}" Background="#08081A"
                  ScrollViewer.VerticalScrollBarVisibility="Auto"
                  Padding="4,2">
+            <ListBox.Styles>
+                <Style Selector="ListBoxItem">
+                    <Setter Property="Padding" Value="8,2" />
+                    <Setter Property="MinHeight" Value="0" />
+                </Style>
+            </ListBox.Styles>
             <ListBox.ItemTemplate>
                 <DataTemplate DataType="vm:ConsoleEntry">
                     <StackPanel Orientation="Horizontal" Spacing="10" Margin="2,1">
                         <TextBlock Text="{Binding Timestamp, StringFormat='{}{0:HH:mm:ss.fff}'}"
-                                   Foreground="#3D4663"
+                                   Foreground="#8391A7"
                                    FontFamily="Cascadia Mono,JetBrains Mono,Consolas,Courier New"
                                    FontSize="11" MinWidth="80" />
                         <TextBlock Text="{Binding LevelTag}" FontSize="10" FontWeight="Bold"
                                    FontFamily="Cascadia Mono,JetBrains Mono,Consolas,Courier New"
                                    MinWidth="32"
-                                   Foreground="#586580" />
+                                   Foreground="{Binding LevelColor}" />
                         <TextBlock Text="{Binding Text}"
-                                   Foreground="#8892B0"
+                                   Foreground="{Binding LevelColor}"
                                    FontFamily="Cascadia Mono,JetBrains Mono,Consolas,Courier New"
                                    FontSize="11" TextWrapping="Wrap" />
                     </StackPanel>

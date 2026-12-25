@@ -1,6 +1,7 @@
 using BAP.Core.Enums;
 using BAP.Core.Interfaces;
 using BAP.Core.Models;
+using BAP.Core.Services;
 using Microsoft.Extensions.Logging;
 
 namespace BAP.Ble.Protocol;
@@ -11,85 +12,57 @@ namespace BAP.Ble.Protocol;
 /// </summary>
 public class Lpf2HubConnection : BleHubConnection
 {
+    // Firmware 1.0.00.0224 renumbered the Boost hub's ports to 0-3
+    private const int BoostPortRenumberingVersion = 0x10000224;
+
     private IBleCharacteristic? _characteristic;
 
-    public Lpf2HubConnection(HubModel hub, IBleAdapter bleAdapter, ILogger<Lpf2HubConnection> logger)
-        : base(hub, bleAdapter, logger) { }
+    public Lpf2HubConnection(HubModel hub, IBleAdapter bleAdapter, ILogger<Lpf2HubConnection> logger, MotionGate? gate = null)
+        : base(hub, bleAdapter, logger, gate) { }
 
-    public override async Task ConnectAsync(CancellationToken cancellationToken = default)
+    protected override int? BrakeSpeed =>
+        Hub.Type is HubType.PoweredUpHub or HubType.BoostMoveHub ? 127 : null;
+
+    protected override async Task InitializeAsync(IBleDevice device)
     {
-        Device = await BleAdapter.ConnectAsync(Hub.BluetoothAddress, cancellationToken);
-        if (Device == null)
-            throw new InvalidOperationException($"Failed to connect to {Hub.Name}");
-
-        _characteristic = await Device.GetCharacteristicAsync(
-            GattConstants.Lpf2Service, GattConstants.Lpf2Characteristic);
-
-        if (_characteristic == null)
-            throw new InvalidOperationException($"LPF2 characteristic not found on {Hub.Name}");
+        _characteristic = await RequireCharacteristicAsync(
+            device, GattConstants.Lpf2Service, GattConstants.Lpf2Characteristic);
 
         _characteristic.ValueChanged += OnValueChanged;
         await _characteristic.StartNotificationsAsync();
 
-        // Request firmware version, activate button + voltage reports
-        await WriteAsync([0x01, 0x03, 0x05]);
-        await WriteAsync([0x01, 0x02, 0x02]);
-        await WriteAsync([0x01, 0x06, 0x02]);
-        await WriteAsync([0x41, 0x3c, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01]);
-
-        Hub.IsConnected = true;
-        Device.Disconnected += (_, _) => OnDisconnected();
-        Logger.LogInformation("{HubName} ({HubType}) connected", Hub.Name, Hub.Type);
+        // Request firmware version, activate button, battery and voltage reports
+        await SendAsync([0x01, 0x03, 0x05]);
+        await SendAsync([0x01, 0x02, 0x02]);
+        await SendAsync([0x01, 0x06, 0x02]);
+        await SendAsync([0x41, 0x3c, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01]);
     }
 
-    public override async Task SetMotorSpeedAsync(string port, int speed)
+    protected override Task<bool> SendMotorAsync(PortModel port, int speed, bool urgent) =>
+        SendAsync(BuildMotorMessage(Hub.Type, (byte)port.Value, speed, port.Id == "AB"),
+            key: MotorKey(port), urgent: urgent, moves: speed != 0 && speed != BrakeSpeed);
+
+    protected override Task SendLightAsync(PortModel port, int brightness)
     {
-        var portObj = GetPort(port);
-        if (portObj == null) return;
-
-        byte[] message;
-        if (Hub.Type == HubType.BoostMoveHub && port == "AB")
-            message = [0x81, (byte)portObj.Value, 0x11, 0x02, (byte)speed, (byte)speed, 0x64, 0x7f, 0x03];
-        else if (Hub.Type == HubType.BoostMoveHub)
-            message = [0x81, (byte)portObj.Value, 0x11, 0x01, (byte)speed, 0x64, 0x7f, 0x03];
-        else if (port == "AB")
-            message = [0x81, 57, 0x11, 0x02, (byte)speed, (byte)speed];
-        else
-            message = [0x81, (byte)portObj.Value, 0x11, 0x51, 0x00, (byte)speed];
-
-        portObj.Speed = speed;
-        Hub.IsBusy = speed != 0 && speed != 127;
-        await WriteAsync(message);
-    }
-
-    public override async Task SetLightBrightnessAsync(string port, int brightness)
-    {
-        var portObj = GetPort(port);
-        if (portObj == null) return;
-
-        await WriteAsync([0x81, (byte)portObj.Value, 0x11, 0x51, 0x00, (byte)brightness]);
+        port.Speed = brightness;
+        return SendAsync([0x81, (byte)port.Value, 0x11, 0x51, 0x00, (byte)brightness], key: MotorKey(port));
     }
 
     public override async Task SetLedColorAsync(SensorColor color)
     {
         byte ledPort = Hub.Type == HubType.PoweredUpRemote ? (byte)0x34 : (byte)0x32;
-        await WriteAsync([0x41, ledPort, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]);
-        await WriteAsync([0x81, ledPort, 0x11, 0x51, 0x00, (byte)color]);
+        await SendAsync([0x41, ledPort, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]);
+        await SendAsync(BuildLedMessage(ledPort, color));
     }
 
-    public override async Task StopMotorAsync(string port, bool brake = false)
-    {
-        if (brake && (Hub.Type == HubType.PoweredUpHub || Hub.Type == HubType.BoostMoveHub))
-            await SetMotorSpeedAsync(port, 127);
-        else
-            await SetMotorSpeedAsync(port, 0);
-    }
+    protected override Task SendGoodbyeAsync(bool powerOff) =>
+        SendAsync([0x02, powerOff ? (byte)0x01 : (byte)0x02]);
 
-    public override async Task DisconnectAsync()
+    protected override void OnClosed()
     {
-        if (Hub.Type == HubType.PoweredUpHub || Hub.Type == HubType.BoostMoveHub)
-            await WriteAsync([0x02, 0x01]);
-        await base.DisconnectAsync();
+        if (_characteristic != null)
+            _characteristic.ValueChanged -= OnValueChanged;
+        _characteristic = null;
     }
 
     // ── Protocol message builders ──
@@ -154,9 +127,14 @@ public class Lpf2HubConnection : BleHubConnection
         {
             OnRemoteButtonTriggered(null, RemoteButton.Power);
         }
+        else if (data[3] == 0x03 && data.Length >= 9)
+        {
+            if (Hub.Type == HubType.BoostMoveHub && BitConverter.ToInt32(data, 5) >= BoostPortRenumberingVersion)
+                UseCurrentBoostPorts();
+        }
         else if (data[3] == 0x06)
         {
-            OnBatteryUpdated(data[5]);
+            OnBatteryUpdated(data[5], Hub.BatteryVoltage);
         }
     }
 
@@ -164,15 +142,24 @@ public class Lpf2HubConnection : BleHubConnection
     {
         if (data.Length < 5) return;
 
+        // Only newer Boost firmware has a port 0
+        if (Hub.Type == HubType.BoostMoveHub && data[3] == 0)
+            UseCurrentBoostPorts();
+
         var port = GetPortByValue(data[3]);
         if (port == null) return;
 
         bool connected = data[4] == 1 || data[4] == 2;
         var device = data.Length >= 6 ? (PortDevice)data[5] : PortDevice.Unknown;
-        OnPortUpdated(port.Id, connected, device);
-
         if (connected)
             RegisterDeviceAttachment(port, device);
+        OnPortUpdated(port.Id, connected, device);
+    }
+
+    private void UseCurrentBoostPorts()
+    {
+        for (int i = 0; i < Hub.RegisteredPorts.Count && i < 4; i++)
+            Hub.RegisteredPorts[i].Value = i;
     }
 
     private void ParseSensorMessage(byte[] data)
@@ -245,16 +232,11 @@ public class Lpf2HubConnection : BleHubConnection
 
     private void RegisterDeviceAttachment(PortModel port, PortDevice device)
     {
-        if (device == PortDevice.TrainMotor && port.Function == PortFunction.NotUsed)
-            port.Function = PortFunction.TrainMotor;
-        else if (IsMotorDevice(device) && port.Function == PortFunction.NotUsed)
-            port.Function = PortFunction.Motor;
-        else if ((device == PortDevice.BoostDistance || device == PortDevice.WeDo2Distance) && port.Function == PortFunction.NotUsed)
-            port.Function = PortFunction.Sensor;
-        else if (device == PortDevice.PoweredUpRemoteButton)
+        AssignFunction(port, device);
+        if (device == PortDevice.PoweredUpRemoteButton)
             port.Function = PortFunction.Button;
-        else if (device == PortDevice.LedLights && port.Function == PortFunction.NotUsed)
-            port.Function = PortFunction.Light;
+        if (device == PortDevice.LedLights)
+            _ = SendLightAsync(port, 100);
 
         // Activate sensor reports for distance/color sensors
         if (device == PortDevice.BoostDistance || device == PortDevice.WeDo2Distance || device == PortDevice.PoweredUpRemoteButton)
@@ -266,14 +248,9 @@ public class Lpf2HubConnection : BleHubConnection
 
     private async Task ActivatePortDeviceAsync(byte portValue, byte type)
     {
-        await WriteAsync([0x01, 0x00], addLength: false);
-        await WriteAsync([0x41, portValue, type, 0x01, 0x00, 0x00, 0x00, 0x01]);
+        await WriteAsync(_characteristic, [0x01, 0x00]);
+        await SendAsync([0x41, portValue, type, 0x01, 0x00, 0x00, 0x00, 0x01]);
     }
-
-    private static bool IsMotorDevice(PortDevice device) => device is
-        PortDevice.BasicMotor or PortDevice.TrainMotor or PortDevice.BoostMotor or
-        PortDevice.BoostExtMotor or PortDevice.EV3Motor or
-        PortDevice.ControlPlusLMotor or PortDevice.ControlPlusXlMotor;
 
     private static bool ShouldTriggerDistance(PortModel port) =>
         Environment.TickCount64 - port.LastDistanceTick > port.DistanceColorCooldownMs;
@@ -281,23 +258,9 @@ public class Lpf2HubConnection : BleHubConnection
     private static bool ShouldTriggerColor(PortModel port) =>
         Environment.TickCount64 - port.LastColorTick > port.DistanceColorCooldownMs;
 
-    private async Task WriteAsync(byte[] message, bool addLength = true)
-    {
-        if (_characteristic == null) return;
-
-        byte[] payload;
-        if (addLength)
-        {
-            payload = new byte[message.Length + 2];
-            payload[0] = (byte)(message.Length + 2);
-            payload[1] = 0x00;
-            Array.Copy(message, 0, payload, 2, message.Length);
-        }
-        else
-        {
-            payload = message;
-        }
-
-        await SafeWriteAsync(_characteristic, payload);
-    }
+    /// <summary>
+    /// Queue a message with the length and hub ID header that LPF2 expects.
+    /// </summary>
+    private Task<bool> SendAsync(byte[] message, string? key = null, bool urgent = false, bool moves = false) =>
+        WriteAsync(_characteristic, [(byte)(message.Length + 2), 0x00, .. message], key: key, urgent: urgent, moves: moves);
 }

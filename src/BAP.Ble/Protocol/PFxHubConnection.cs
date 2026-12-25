@@ -1,6 +1,7 @@
 using BAP.Core.Enums;
 using BAP.Core.Interfaces;
 using BAP.Core.Models;
+using BAP.Core.Services;
 using Microsoft.Extensions.Logging;
 
 namespace BAP.Ble.Protocol;
@@ -28,66 +29,52 @@ public class PFxHubConnection : BleHubConnection
     private const byte EvtTransitionOff = 0x02;
     private const byte EvtSoundPlayOnce = 0x4;
 
-    public PFxHubConnection(HubModel hub, IBleAdapter bleAdapter, ILogger<PFxHubConnection> logger)
-        : base(hub, bleAdapter, logger) { }
+    public PFxHubConnection(HubModel hub, IBleAdapter bleAdapter, ILogger<PFxHubConnection> logger, MotionGate? gate = null)
+        : base(hub, bleAdapter, logger, gate) { }
 
-    public override async Task ConnectAsync(CancellationToken cancellationToken = default)
+    protected override async Task InitializeAsync(IBleDevice device)
     {
-        Device = await BleAdapter.ConnectAsync(Hub.BluetoothAddress, cancellationToken);
-        if (Device == null)
-            throw new InvalidOperationException($"Failed to connect to PFx {Hub.Name}");
-
-        _rxCharacteristic = await Device.GetCharacteristicAsync(
-            GattConstants.PFxService, GattConstants.PFxRxCharacteristic);
-        _txCharacteristic = await Device.GetCharacteristicAsync(
-            GattConstants.PFxService, GattConstants.PFxTxCharacteristic);
-
-        if (_rxCharacteristic == null || _txCharacteristic == null)
-            throw new InvalidOperationException($"PFx characteristics not found on {Hub.Name}");
+        _rxCharacteristic = await RequireCharacteristicAsync(
+            device, GattConstants.PFxService, GattConstants.PFxRxCharacteristic);
+        _txCharacteristic = await RequireCharacteristicAsync(
+            device, GattConstants.PFxService, GattConstants.PFxTxCharacteristic);
 
         _rxCharacteristic.ValueChanged += OnRxValueChanged;
         await _rxCharacteristic.StartNotificationsAsync();
-
-        Hub.IsConnected = true;
-        Device.Disconnected += (_, _) => OnDisconnected();
-        Logger.LogInformation("PFx {HubName} connected", Hub.Name);
     }
 
-    public override async Task SetMotorSpeedAsync(string port, int speed)
+    protected override Task<bool> SendMotorAsync(PortModel port, int speed, bool urgent)
     {
-        var portObj = GetPort(port);
-        if (portObj == null) return;
-
         double sf = Math.Clamp(speed, -100.0, 100.0) / 100.0 * 63.0;
-        portObj.Speed = speed;
 
         int si = (int)Math.Abs(sf) & EvtMotorSpeedHiresMask;
         si |= EvtMotorSpeedHires;
         if (sf < 0) si |= EvtMotorSpeedHiresRev;
 
-        int m = PortToMask(port) & EvtMotorOutputMask;
+        int m = PortToMask(port.Id) & EvtMotorOutputMask;
         m |= EvtMotorSetSpd;
 
         var action = new byte[16];
         action[1] = (byte)m;         // motorActionId
         action[2] = (byte)si;        // motorParam1
-        await SendActionAsync(action);
+        return SendActionAsync(action, MotorKey(port), urgent, moves: speed != 0);
     }
 
-    public override async Task SetLightBrightnessAsync(string port, int brightness)
+    protected override Task SendLightAsync(PortModel port, int brightness)
     {
-        await SetMotorSpeedAsync(port, brightness);
+        port.Speed = brightness;
+        return SendMotorAsync(port, brightness, urgent: false);
     }
 
-    public override Task SetLedColorAsync(SensorColor color)
-    {
-        // PFx has no addressable LED
-        return Task.CompletedTask;
-    }
+    // PFx has no addressable LED
+    public override Task SetLedColorAsync(SensorColor color) => Task.CompletedTask;
 
-    public override async Task StopMotorAsync(string port, bool brake = false)
+    protected override void OnClosed()
     {
-        await SetMotorSpeedAsync(port, 0);
+        if (_rxCharacteristic != null)
+            _rxCharacteristic.ValueChanged -= OnRxValueChanged;
+        _rxCharacteristic = null;
+        _txCharacteristic = null;
     }
 
     /// <summary>
@@ -115,32 +102,11 @@ public class PFxHubConnection : BleHubConnection
 
     // ── Protocol internals ──
 
-    private async Task SendActionAsync(byte[] action)
+    private Task<bool> SendActionAsync(byte[] action, string? key = null, bool urgent = false, bool moves = false)
     {
-        var msg = new byte[17];
-        msg[0] = PfxCmdTestAction;
-        Array.Copy(action, 0, msg, 1, 16);
-        await SendFramedDataAsync(msg);
-    }
-
-    private async Task SendFramedDataAsync(byte[] data)
-    {
-        // PFx framing: [5B 5B 5B] + data + [5D 5D 5D]
-        var framed = new byte[data.Length + 6];
-        framed[0] = framed[1] = framed[2] = 0x5B;
-        Array.Copy(data, 0, framed, 3, data.Length);
-        framed[^3] = framed[^2] = framed[^1] = 0x5D;
-
-        // Send in 20-byte BLE chunks
-        int offset = 0;
-        while (offset < framed.Length)
-        {
-            int chunkSize = Math.Min(framed.Length - offset, 20);
-            var chunk = new byte[chunkSize];
-            Array.Copy(framed, offset, chunk, 0, chunkSize);
-            await SafeWriteAsync(_txCharacteristic, chunk);
-            offset += 20;
-        }
+        // PFx framing: [5B 5B 5B] + command + action + [5D 5D 5D], in 20-byte BLE chunks
+        byte[] framed = [0x5B, 0x5B, 0x5B, PfxCmdTestAction, .. action, 0x5D, 0x5D, 0x5D];
+        return WriteAsync(_txCharacteristic, [.. framed.Chunk(20)], key: key, urgent: urgent, moves: moves);
     }
 
     private void OnRxValueChanged(object? sender, byte[] data)

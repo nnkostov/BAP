@@ -1,6 +1,7 @@
 using BAP.Core.Enums;
 using BAP.Core.Interfaces;
 using BAP.Core.Models;
+using BAP.Core.Services;
 using Microsoft.Extensions.Logging;
 
 namespace BAP.Ble.Protocol;
@@ -19,30 +20,23 @@ public class WedoHubConnection : BleHubConnection
     private IBleCharacteristic? _portTypeWriteCharacteristic;
     private IBleCharacteristic? _disconnectCharacteristic;
 
-    public WedoHubConnection(HubModel hub, IBleAdapter bleAdapter, ILogger<WedoHubConnection> logger)
-        : base(hub, bleAdapter, logger) { }
+    public WedoHubConnection(HubModel hub, IBleAdapter bleAdapter, ILogger<WedoHubConnection> logger, MotionGate? gate = null)
+        : base(hub, bleAdapter, logger, gate) { }
 
-    public override async Task ConnectAsync(CancellationToken cancellationToken = default)
+    protected override async Task InitializeAsync(IBleDevice device)
     {
-        Device = await BleAdapter.ConnectAsync(Hub.BluetoothAddress, cancellationToken);
-        if (Device == null)
-            throw new InvalidOperationException($"Failed to connect to WeDo 2.0 {Hub.Name}");
-
         // Main service characteristics
-        _portTypeCharacteristic = await Device.GetCharacteristicAsync(GattConstants.WedoService, GattConstants.WedoPortType);
-        _buttonCharacteristic = await Device.GetCharacteristicAsync(GattConstants.WedoService, GattConstants.WedoButton);
-        _disconnectCharacteristic = await Device.GetCharacteristicAsync(GattConstants.WedoService, GattConstants.WedoDisconnect);
+        _portTypeCharacteristic = await device.GetCharacteristicAsync(GattConstants.WedoService, GattConstants.WedoPortType);
+        _buttonCharacteristic = await device.GetCharacteristicAsync(GattConstants.WedoService, GattConstants.WedoButton);
+        _disconnectCharacteristic = await device.GetCharacteristicAsync(GattConstants.WedoService, GattConstants.WedoDisconnect);
 
         // Sensor service characteristics
-        _sensorCharacteristic = await Device.GetCharacteristicAsync(GattConstants.WedoSensorService, GattConstants.WedoSensorValue);
-        _portTypeWriteCharacteristic = await Device.GetCharacteristicAsync(GattConstants.WedoSensorService, GattConstants.WedoPortTypeWrite);
-        _motorCharacteristic = await Device.GetCharacteristicAsync(GattConstants.WedoSensorService, GattConstants.WedoMotorWrite);
+        _sensorCharacteristic = await device.GetCharacteristicAsync(GattConstants.WedoSensorService, GattConstants.WedoSensorValue);
+        _portTypeWriteCharacteristic = await device.GetCharacteristicAsync(GattConstants.WedoSensorService, GattConstants.WedoPortTypeWrite);
+        _motorCharacteristic = await RequireCharacteristicAsync(device, GattConstants.WedoSensorService, GattConstants.WedoMotorWrite);
 
         // Battery service
-        _batteryCharacteristic = await Device.GetCharacteristicAsync(GattConstants.WedoBatteryService, GattConstants.WedoBattery);
-
-        if (_motorCharacteristic == null)
-            throw new InvalidOperationException($"WeDo 2.0 motor characteristic not found on {Hub.Name}");
+        _batteryCharacteristic = await device.GetCharacteristicAsync(GattConstants.WedoBatteryService, GattConstants.WedoBattery);
 
         // Subscribe to notifications
         if (_portTypeCharacteristic != null)
@@ -65,49 +59,35 @@ public class WedoHubConnection : BleHubConnection
             _batteryCharacteristic.ValueChanged += OnBatteryChanged;
             await _batteryCharacteristic.StartNotificationsAsync();
         }
-
-        Hub.IsConnected = true;
-        Device.Disconnected += (_, _) => OnDisconnected();
-        Logger.LogInformation("WeDo 2.0 {HubName} connected", Hub.Name);
     }
 
-    public override async Task SetMotorSpeedAsync(string port, int speed)
+    protected override Task<bool> SendMotorAsync(PortModel port, int speed, bool urgent) =>
+        WriteAsync(_motorCharacteristic, [(byte)port.Value, 0x01, 0x02, (byte)speed],
+            key: MotorKey(port), urgent: urgent, moves: speed != 0);
+
+    protected override Task SendLightAsync(PortModel port, int brightness)
     {
-        var portObj = GetPort(port);
-        if (portObj == null) return;
-
-        portObj.Speed = speed;
-        Hub.IsBusy = speed != 0;
-        await SafeWriteAsync(_motorCharacteristic, [(byte)portObj.Value, 0x01, 0x02, (byte)speed]);
-    }
-
-    public override async Task SetLightBrightnessAsync(string port, int brightness)
-    {
-        var portObj = GetPort(port);
-        if (portObj == null) return;
-
-        portObj.Speed = brightness;
-        await SafeWriteAsync(_motorCharacteristic, [(byte)portObj.Value, 0x01, 0x02, (byte)brightness]);
+        port.Speed = brightness;
+        return WriteAsync(_motorCharacteristic, [(byte)port.Value, 0x01, 0x02, (byte)brightness], key: MotorKey(port));
     }
 
     public override async Task SetLedColorAsync(SensorColor color)
     {
         // Activate LED port, then set color
-        if (_portTypeWriteCharacteristic != null)
-            await SafeWriteAsync(_portTypeWriteCharacteristic, [0x06, 0x17, 0x01, 0x01]);
-        await SafeWriteAsync(_motorCharacteristic, [0x06, 0x04, 0x01, (byte)color]);
+        await WriteAsync(_portTypeWriteCharacteristic, [0x06, 0x17, 0x01, 0x01]);
+        await WriteAsync(_motorCharacteristic, [0x06, 0x04, 0x01, (byte)color]);
     }
 
-    public override async Task StopMotorAsync(string port, bool brake = false)
-    {
-        await SetMotorSpeedAsync(port, 0);
-    }
+    protected override Task SendGoodbyeAsync(bool powerOff) =>
+        WriteAsync(_disconnectCharacteristic, Array.Empty<byte>());
 
-    public override async Task DisconnectAsync()
+    protected override void OnClosed()
     {
-        if (_disconnectCharacteristic != null)
-            await SafeWriteAsync(_disconnectCharacteristic, []);
-        await base.DisconnectAsync();
+        if (_portTypeCharacteristic != null) _portTypeCharacteristic.ValueChanged -= OnPortTypeChanged;
+        if (_sensorCharacteristic != null) _sensorCharacteristic.ValueChanged -= OnSensorValueChanged;
+        if (_buttonCharacteristic != null) _buttonCharacteristic.ValueChanged -= OnButtonChanged;
+        if (_batteryCharacteristic != null) _batteryCharacteristic.ValueChanged -= OnBatteryChanged;
+        _motorCharacteristic = null;
     }
 
     private void OnPortTypeChanged(object? sender, byte[] data)
@@ -119,13 +99,13 @@ public class WedoHubConnection : BleHubConnection
 
         bool connected = data[1] == 1;
         var device = data.Length > 3 ? (PortDevice)data[3] : PortDevice.Unknown;
-        OnPortUpdated(port.Id, connected, device);
-
-        if (connected && (device == PortDevice.BoostDistance || device == PortDevice.WeDo2Distance))
+        if (connected)
         {
-            port.Function = port.Function == PortFunction.NotUsed ? PortFunction.Sensor : port.Function;
-            _ = ActivatePortDeviceAsync((byte)port.Value, 0x00);
+            AssignFunction(port, device);
+            if (device is PortDevice.BoostDistance or PortDevice.WeDo2Distance)
+                _ = ActivatePortDeviceAsync((byte)port.Value, 0x00);
         }
+        OnPortUpdated(port.Id, connected, device);
     }
 
     private void OnSensorValueChanged(object? sender, byte[] data)
@@ -182,9 +162,8 @@ public class WedoHubConnection : BleHubConnection
 
     private async Task ActivatePortDeviceAsync(byte portValue, byte type)
     {
-        if (_portTypeWriteCharacteristic != null)
-            await SafeWriteAsync(_portTypeWriteCharacteristic,
-                [0x01, 0x02, portValue, type, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        await WriteAsync(_portTypeWriteCharacteristic,
+            [0x01, 0x02, portValue, type, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01]);
     }
 
     private static bool ShouldTriggerDistance(PortModel port) =>

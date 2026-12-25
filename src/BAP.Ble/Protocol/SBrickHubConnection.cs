@@ -1,6 +1,7 @@
 using BAP.Core.Enums;
 using BAP.Core.Interfaces;
 using BAP.Core.Models;
+using BAP.Core.Services;
 using Microsoft.Extensions.Logging;
 
 namespace BAP.Ble.Protocol;
@@ -14,81 +15,50 @@ public class SBrickHubConnection : BleHubConnection
     private IBleCharacteristic? _characteristic;
     private IBleCharacteristic? _commandCharacteristic;
     private Timer? _pingTimer;
+    private int _maxCurrent;
 
-    public SBrickHubConnection(HubModel hub, IBleAdapter bleAdapter, ILogger<SBrickHubConnection> logger)
-        : base(hub, bleAdapter, logger) { }
+    public SBrickHubConnection(HubModel hub, IBleAdapter bleAdapter, ILogger<SBrickHubConnection> logger, MotionGate? gate = null)
+        : base(hub, bleAdapter, logger, gate) { }
 
-    public override async Task ConnectAsync(CancellationToken cancellationToken = default)
+    protected override async Task InitializeAsync(IBleDevice device)
     {
-        Device = await BleAdapter.ConnectAsync(Hub.BluetoothAddress, cancellationToken);
-        if (Device == null)
-            throw new InvalidOperationException($"Failed to connect to SBrick {Hub.Name}");
-
-        _characteristic = await Device.GetCharacteristicAsync(
-            GattConstants.SBrickService, GattConstants.SBrickCharacteristic);
-        _commandCharacteristic = await Device.GetCharacteristicAsync(
-            GattConstants.SBrickService, GattConstants.SBrickCommands);
-
-        if (_characteristic == null || _commandCharacteristic == null)
-            throw new InvalidOperationException($"SBrick characteristics not found on {Hub.Name}");
+        _characteristic = await RequireCharacteristicAsync(
+            device, GattConstants.SBrickService, GattConstants.SBrickCharacteristic);
+        _commandCharacteristic = await RequireCharacteristicAsync(
+            device, GattConstants.SBrickService, GattConstants.SBrickCommands);
 
         _characteristic.ValueChanged += OnValueChanged;
         await _characteristic.StartNotificationsAsync();
 
         // Enable ADC channels for sensor + voltage monitoring
-        await SafeWriteAsync(_commandCharacteristic, [0x2C, 0x01, 0x03, 0x05, 0x07, 0x08]);
-        await SafeWriteAsync(_commandCharacteristic, [0x2E, 0x01, 0x03, 0x05, 0x07, 0x08]);
-
-        // Stop all ports initially
-        foreach (var port in Hub.RegisteredPorts)
-            await StopMotorAsync(port.Id);
+        await WriteAsync(_commandCharacteristic, [0x2C, 0x01, 0x03, 0x05, 0x07, 0x08]);
+        await WriteAsync(_commandCharacteristic, [0x2E, 0x01, 0x03, 0x05, 0x07, 0x08]);
 
         // Start keepalive ping timer (150ms interval)
-        _pingTimer = new Timer(_ => _ = PingAsync(), null, 150, 150);
-
-        Hub.IsConnected = true;
-        Device.Disconnected += (_, _) => OnDisconnected();
-        Logger.LogInformation("SBrick {HubName} connected", Hub.Name);
+        _pingTimer = new Timer(_ => _ = WriteAsync(_commandCharacteristic, [0x02], key: "ping"), null, 150, 150);
     }
 
-    public override async Task SetMotorSpeedAsync(string port, int speed)
+    protected override Task<bool> SendMotorAsync(PortModel port, int speed, bool urgent) =>
+        WriteAsync(_commandCharacteristic, BuildMotorCommand((byte)port.Value, speed),
+            key: MotorKey(port), urgent: urgent, moves: speed != 0);
+
+    protected override Task SendLightAsync(PortModel port, int brightness)
     {
-        var portObj = GetPort(port);
-        if (portObj == null) return;
-
-        portObj.Speed = speed;
-        Hub.IsBusy = speed != 0;
-
-        byte direction = (byte)(speed > 0 ? 0 : 1);
-        byte power = (byte)Math.Abs(speed * 2.5);
-        await SafeWriteAsync(_commandCharacteristic, [0x01, (byte)portObj.Value, direction, power]);
+        port.Speed = brightness;
+        return WriteAsync(_commandCharacteristic, [0x01, (byte)port.Value, 1, (byte)(brightness * 2.5)], key: MotorKey(port));
     }
 
-    public override async Task SetLightBrightnessAsync(string port, int brightness)
-    {
-        var portObj = GetPort(port);
-        if (portObj == null) return;
+    // SBrick has no built-in LED to control
+    public override Task SetLedColorAsync(SensorColor color) => Task.CompletedTask;
 
-        portObj.Speed = brightness;
-        await SafeWriteAsync(_commandCharacteristic, [0x01, (byte)portObj.Value, 1, (byte)(brightness * 2.5)]);
-    }
-
-    public override Task SetLedColorAsync(SensorColor color)
-    {
-        // SBrick has no built-in LED to control
-        return Task.CompletedTask;
-    }
-
-    public override async Task StopMotorAsync(string port, bool brake = false)
-    {
-        await SetMotorSpeedAsync(port, 0);
-    }
-
-    public override async Task DisconnectAsync()
+    protected override void OnClosed()
     {
         _pingTimer?.Dispose();
         _pingTimer = null;
-        await base.DisconnectAsync();
+        if (_characteristic != null)
+            _characteristic.ValueChanged -= OnValueChanged;
+        _characteristic = null;
+        _commandCharacteristic = null;
     }
 
     /// <summary>
@@ -96,11 +66,6 @@ public class SBrickHubConnection : BleHubConnection
     /// </summary>
     internal static byte[] BuildMotorCommand(byte channel, int speed) =>
         [0x01, channel, (byte)(speed > 0 ? 0 : 1), (byte)Math.Abs(speed * 2.5)];
-
-    private async Task PingAsync()
-    {
-        await SafeWriteAsync(_commandCharacteristic, [0x02]);
-    }
 
     private void OnValueChanged(object? sender, byte[] raw)
     {
@@ -159,6 +124,7 @@ public class SBrickHubConnection : BleHubConnection
             if (channel == 8)
             {
                 double battery = val / 4092f * 100f * 2.6f;
+                _maxCurrent = (int)(val / 2.85f);
                 OnBatteryUpdated((int)battery);
             }
             else
@@ -173,9 +139,9 @@ public class SBrickHubConnection : BleHubConnection
                     var port = Hub.RegisteredPorts[mappedPortId];
                     if (port.Function == PortFunction.Sensor && ShouldTriggerDistance(port))
                     {
-                        int maxCurrent = (int)(val / 2.85f);
-                        port.MaxDistance = maxCurrent;
-                        if (port.MinDistance == 0) port.MinDistance = maxCurrent - 50;
+                        // Sensor readings scale with the battery voltage, so calibrate against it
+                        port.MaxDistance = _maxCurrent;
+                        port.MinDistance = port.MinDistance == 0 ? _maxCurrent - 50 : Math.Min(val, port.MinDistance);
 
                         float distRatio = port.MaxDistance != port.MinDistance
                             ? (float)(val - port.MinDistance) / (port.MaxDistance - port.MinDistance)
