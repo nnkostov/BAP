@@ -23,7 +23,7 @@
         <!-- Text -->
         <Color x:Key="TextH">#E2E8F0</Color>
         <Color x:Key="TextBody">#94A3B8</Color>
-        <Color x:Key="TextMuted">#475569</Color>
+        <Color x:Key="TextMuted">#8391A7</Color>
 
         <!-- Borders -->
         <Color x:Key="Border">#1E293B</Color>

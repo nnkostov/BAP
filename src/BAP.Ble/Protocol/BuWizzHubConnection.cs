@@ -1,6 +1,7 @@
 using BAP.Core.Enums;
 using BAP.Core.Interfaces;
 using BAP.Core.Models;
+using BAP.Core.Services;
 using Microsoft.Extensions.Logging;
 
 namespace BAP.Ble.Protocol;
@@ -14,59 +15,31 @@ public class BuWizzHubConnection : BleHubConnection
 {
     private IBleCharacteristic? _characteristic;
 
-    public BuWizzHubConnection(HubModel hub, IBleAdapter bleAdapter, ILogger<BuWizzHubConnection> logger)
-        : base(hub, bleAdapter, logger) { }
+    public BuWizzHubConnection(HubModel hub, IBleAdapter bleAdapter, ILogger<BuWizzHubConnection> logger, MotionGate? gate = null)
+        : base(hub, bleAdapter, logger, gate) { }
 
-    public override async Task ConnectAsync(CancellationToken cancellationToken = default)
+    protected override async Task InitializeAsync(IBleDevice device)
     {
-        Device = await BleAdapter.ConnectAsync(Hub.BluetoothAddress, cancellationToken);
-        if (Device == null)
-            throw new InvalidOperationException($"Failed to connect to BuWizz {Hub.Name}");
-
-        _characteristic = await Device.GetCharacteristicAsync(
-            GattConstants.BuWizzService, GattConstants.BuWizzCharacteristic);
-
-        if (_characteristic == null)
-            throw new InvalidOperationException($"BuWizz characteristic not found on {Hub.Name}");
+        _characteristic = await RequireCharacteristicAsync(
+            device, GattConstants.BuWizzService, GattConstants.BuWizzCharacteristic);
 
         // Set power level to max (4)
-        await SafeWriteAsync(_characteristic, [0x11, 4], withResponse: true);
-
-        Hub.IsConnected = true;
-        Device.Disconnected += (_, _) => OnDisconnected();
-        Logger.LogInformation("BuWizz {HubName} connected", Hub.Name);
+        await WriteAsync(_characteristic, [0x11, 4], withResponse: true);
     }
 
-    public override async Task SetMotorSpeedAsync(string port, int speed)
+    protected override Task<bool> SendMotorAsync(PortModel port, int speed, bool urgent) =>
+        SendAllPortsAsync(urgent);
+
+    protected override Task SendLightAsync(PortModel port, int brightness)
     {
-        var portObj = GetPort(port);
-        if (portObj == null) return;
-
-        portObj.Speed = speed;
-        Hub.IsBusy = speed != 0;
-
-        await SendAllMotorSpeedsAsync();
+        port.Speed = brightness;
+        return SendAllPortsAsync(urgent: false);
     }
 
-    public override async Task SetLightBrightnessAsync(string port, int brightness)
-    {
-        var portObj = GetPort(port);
-        if (portObj == null) return;
+    // BuWizz has no addressable LED
+    public override Task SetLedColorAsync(SensorColor color) => Task.CompletedTask;
 
-        portObj.Speed = brightness;
-        await SendAllMotorSpeedsAsync();
-    }
-
-    public override Task SetLedColorAsync(SensorColor color)
-    {
-        // BuWizz has no addressable LED
-        return Task.CompletedTask;
-    }
-
-    public override async Task StopMotorAsync(string port, bool brake = false)
-    {
-        await SetMotorSpeedAsync(port, 0);
-    }
+    protected override void OnClosed() => _characteristic = null;
 
     /// <summary>
     /// Builds the BuWizz motor packet: [0x10, portA, portB, portC, portD, 0x00].
@@ -81,8 +54,8 @@ public class BuWizzHubConnection : BleHubConnection
         return data;
     }
 
-    private async Task SendAllMotorSpeedsAsync()
-    {
-        await SafeWriteAsync(_characteristic, BuildMotorPacket(), withResponse: true);
-    }
+    // One packet carries every port, so a newer packet always replaces a waiting one.
+    private Task<bool> SendAllPortsAsync(bool urgent) =>
+        WriteAsync(_characteristic, BuildMotorPacket(), withResponse: true, key: "motors", urgent: urgent,
+            moves: Hub.RegisteredPorts.Any(p => p.Speed != 0 && !IsLight(p)));
 }

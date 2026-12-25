@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using Avalonia.Threading;
+using BAP.Ble;
 using BAP.Core.Enums;
 using BAP.Core.Interfaces;
 using BAP.Core.Models;
@@ -10,10 +12,19 @@ namespace BAP.Desktop.ViewModels;
 public partial class HubViewModel : ObservableObject
 {
     private readonly HubModel _hub;
-    private IHubConnection? _connection;
+    private readonly HubManager _manager;
+    private readonly IHubConnection? _connection;
 
     [ObservableProperty] private string _name = string.Empty;
-    [ObservableProperty] private bool _isConnected;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanDrive))]
+    private bool _isConnected;
+
+    /// <summary>False while "Stop everything" is in force.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanDrive))]
+    private bool _isMotionAllowed = true;
+
     [ObservableProperty] private double _batteryLevel;
     [ObservableProperty] private double _batteryVoltage;
     [ObservableProperty] private SensorColor _ledColor;
@@ -22,8 +33,17 @@ public partial class HubViewModel : ObservableObject
     public string TypeName => _hub.Type.ToString();
     public ObservableCollection<PortViewModel> Ports { get; } = [];
 
-    public HubViewModel(HubModel hub)
+    public bool CanDrive => IsConnected && IsMotionAllowed;
+    public bool HasBattery => BatteryLevel > 0;
+
+    /// <summary>LEGO's own train and Boost hubs switch off when told to disconnect.</summary>
+    public bool CanPowerOff => Type is HubType.PoweredUpHub or HubType.BoostMoveHub or HubType.PoweredUpRemote;
+    public string DisconnectLabel => CanPowerOff ? "Turn off" : "Disconnect";
+
+    public HubViewModel(HubModel hub, HubManager manager, IHubConnection? connection)
     {
+        _manager = manager;
+        _connection = connection;
         _hub = hub;
         _name = hub.Name;
         _ledColor = hub.LedColor;
@@ -32,35 +52,29 @@ public partial class HubViewModel : ObservableObject
 
         foreach (var port in hub.RegisteredPorts)
             Ports.Add(new PortViewModel(port, this));
+
+        if (connection == null) return;
+        connection.BatteryUpdated += OnHubReport;
+        connection.PortUpdated += OnHubReport;
+        connection.ColorTriggered += OnHubReport;
+        connection.DistanceTriggered += OnHubReport;
     }
+
+    public void Detach()
+    {
+        if (_connection == null) return;
+        _connection.BatteryUpdated -= OnHubReport;
+        _connection.PortUpdated -= OnHubReport;
+        _connection.ColorTriggered -= OnHubReport;
+        _connection.DistanceTriggered -= OnHubReport;
+    }
+
+    // Raised on Bluetooth threads
+    private void OnHubReport(object? sender, EventArgs e) => Dispatcher.UIThread.Post(UpdateFromModel);
+
+    partial void OnBatteryLevelChanged(double value) => OnPropertyChanged(nameof(HasBattery));
 
     public HubModel Model => _hub;
-
-    public void AttachConnection(IHubConnection connection)
-    {
-        _connection = connection;
-        _connection.BatteryUpdated += (_, e) =>
-        {
-            BatteryLevel = e.BatteryLevel;
-            BatteryVoltage = e.BatteryVoltage;
-        };
-        _connection.Disconnected += (_, _) => IsConnected = false;
-        _connection.PortUpdated += (_, e) =>
-        {
-            var port = Ports.FirstOrDefault(p => p.Id == e.PortId);
-            port?.UpdateFromModel();
-        };
-        _connection.ColorTriggered += (_, e) =>
-        {
-            var port = Ports.FirstOrDefault(p => p.Id == e.PortId);
-            port?.UpdateFromModel();
-        };
-        _connection.DistanceTriggered += (_, e) =>
-        {
-            var port = Ports.FirstOrDefault(p => p.Id == e.PortId);
-            port?.UpdateFromModel();
-        };
-    }
 
     partial void OnNameChanged(string value)
     {
@@ -75,51 +89,27 @@ public partial class HubViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private async Task Connect()
-    {
-        if (_connection != null)
-        {
-            await _connection.ConnectAsync();
-            IsConnected = true;
-        }
-    }
-
-    [RelayCommand]
     private async Task Disconnect()
     {
         if (_connection != null)
-        {
-            await _connection.DisconnectAsync();
-            IsConnected = false;
-        }
+            await _manager.DisconnectAsync(_connection, CanPowerOff);
     }
 
     [RelayCommand]
-    private async Task SetMotorSpeed((string portId, int speed) args)
+    private async Task StopAll()
     {
         if (_connection != null)
-            await _connection.SetMotorSpeedAsync(args.portId, args.speed);
+            await _connection.StopAllMotorsAsync();
+        UpdateFromModel();
     }
 
-    [RelayCommand]
-    private async Task ActivateSwitch((string portId, bool left) args)
-    {
-        if (_connection != null)
-        {
-            int speed = args.left ? -100 : 100;
-            await _connection.SetMotorSpeedAsync(args.portId, speed);
-            await Task.Delay(500);
-            await _connection.StopMotorAsync(args.portId);
-        }
-    }
+    internal void SetMotorSpeed(string portId, int speed) => _ = _connection?.SetMotorSpeedAsync(portId, speed);
 
-    [RelayCommand]
-    private void StopAll()
-    {
-        foreach (var port in Ports)
-            if (port.IsMotor)
-                port.StopCommand.Execute(null);
-    }
+    internal void SetLight(string portId, int brightness) => _ = _connection?.SetLightBrightnessAsync(portId, brightness);
+
+    internal void StopMotor(string portId) => _ = _connection?.StopMotorAsync(portId, brake: true);
+
+    internal void ActivateSwitch(string portId, bool left) => _ = _connection?.ActivateSwitchAsync(portId, left);
 
     public void UpdateFromModel()
     {

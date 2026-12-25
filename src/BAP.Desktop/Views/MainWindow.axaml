@@ -35,12 +35,31 @@
                     <Border Width="1" Background="{StaticResource BorderBrush}" Margin="8,4" />
                     <TextBlock Text="v2.0" FontSize="11" Foreground="{StaticResource TextMutedBrush}"
                                VerticalAlignment="Center" />
+                    <Button Classes="danger" Margin="12,0,0,0" Padding="18,9"
+                            Command="{Binding StopEverythingCommand}"
+                            ToolTip.Tip="Stops every train and switch, and keeps them stopped until you press Resume">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="Stop everything" FontSize="14" FontWeight="Bold" />
+                            <TextBlock Text="Space" FontSize="11" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                     <TextBlock Text="◆" FontSize="16" Foreground="{StaticResource AccentBlueBrush}" />
                     <TextBlock Text="Brick Automation Project" FontSize="14" FontWeight="Bold"
                                Foreground="{StaticResource TextHBrush}" />
                 </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- ═══ Stopped banner ═══ -->
+        <Border DockPanel.Dock="Top" IsVisible="{Binding IsStopped}"
+                Background="{StaticResource SemanticAmberBrush}" Padding="16,8">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="Resume" Command="{Binding ResumeCommand}"
+                        Background="#1A1A36" Foreground="White" Padding="16,6" />
+                <TextBlock Text="Stop is on. Nothing will move until you press Resume."
+                           Foreground="#1A1A36" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
             </DockPanel>
         </Border>
 
@@ -52,18 +71,18 @@
         </Border>
 
         <!-- ═══ Main area: Sidebar (left) | Track (center) ═══ -->
-        <Grid ColumnDefinitions="240,1,*">
+        <Grid ColumnDefinitions="330,1,*">
 
             <!-- ─── Left sidebar: Hubs + Programs stacked ─── -->
             <Border Grid.Column="0" Background="{StaticResource BgPanelBrush}">
-                <Grid RowDefinitions="*,1,*">
-                    <!-- Hubs panel (top half) -->
+                <Grid RowDefinitions="2*,1,*">
+                    <!-- Hubs panel (top) -->
                     <views:HubListView Grid.Row="0" DataContext="{Binding}" />
 
                     <!-- Divider -->
                     <Border Grid.Row="1" Background="{StaticResource BorderBrush}" />
 
-                    <!-- Programs panel (bottom half) -->
+                    <!-- Programs panel (bottom) -->
                     <views:ProgramListView Grid.Row="2" DataContext="{Binding}" />
                 </Grid>
             </Border>

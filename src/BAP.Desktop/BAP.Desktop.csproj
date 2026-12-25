@@ -2,7 +2,12 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <!-- Bluetooth needs the Windows target. Override with -p:BapWindows=true to compile it elsewhere. -->
+    <BapWindows Condition="'$(BapWindows)' == '' And $([MSBuild]::IsOSPlatform('Windows'))">true</BapWindows>
+    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition="'$(BapWindows)' == 'true'">net10.0-windows10.0.19041.0</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <DefineConstants Condition="'$(BapWindows)' == 'true'">$(DefineConstants);BAP_WINDOWS</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
@@ -23,6 +28,8 @@
     <PackageReference Include="Avalonia.Fonts.Inter" Version="11.2.7" />
     <PackageReference Include="Avalonia.ReactiveUI" Version="11.2.7" />
     <PackageReference Include="Avalonia.Diagnostics" Version="11.2.7" Condition="'$(Configuration)' == 'Debug'" />
+    <!-- Avalonia 11.2.7 brings in a version with a known vulnerability -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.8" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.8" />
@@ -31,6 +38,7 @@
   <ItemGroup>
     <ProjectReference Include="..\BAP.Core\BAP.Core.csproj" />
     <ProjectReference Include="..\BAP.Ble\BAP.Ble.csproj" />
+    <ProjectReference Include="..\BAP.Ble.Windows\BAP.Ble.Windows.csproj" Condition="'$(BapWindows)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup>

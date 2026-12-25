@@ -6,6 +6,11 @@ namespace BAP.Core.Interfaces;
 public interface IBleAdapter
 {
     /// <summary>
+    /// False when this platform has no Bluetooth implementation.
+    /// </summary>
+    bool IsSupported => true;
+
+    /// <summary>
     /// Start scanning for BLE devices.
     /// </summary>
     Task StartScanningAsync(CancellationToken cancellationToken = default);
@@ -21,9 +26,16 @@ public interface IBleAdapter
     bool IsScanning { get; }
 
     /// <summary>
-    /// Raised when a new BLE device is discovered during scanning.
+    /// Raised for every advertisement heard while scanning, so a device is reported repeatedly
+    /// and its name, services and manufacturer data can arrive in separate events.
     /// </summary>
     event EventHandler<BleDeviceDiscoveredEventArgs> DeviceDiscovered;
+
+    /// <summary>
+    /// Raised when scanning ends by itself, for example because Bluetooth was turned off.
+    /// The argument says why, in words a user can read.
+    /// </summary>
+    event EventHandler<string> ScanFailed;
 
     /// <summary>
     /// Connect to a specific BLE device by address.
@@ -35,5 +47,10 @@ public class BleDeviceDiscoveredEventArgs : EventArgs
 {
     public required ulong BluetoothAddress { get; init; }
     public required string Name { get; init; }
+
+    /// <summary>
+    /// Manufacturer data without the two-byte company identifier.
+    /// </summary>
     public byte[]? ManufacturerData { get; init; }
+    public IReadOnlyList<Guid> ServiceUuids { get; init; } = [];
 }

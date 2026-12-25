@@ -35,6 +35,8 @@ public partial class ProgramViewModel : ObservableObject
         IsRunning = !IsRunning;
     }
 
+    public void Stop() => IsRunning = false;
+
     [RelayCommand]
     private void AddEvent()
     {

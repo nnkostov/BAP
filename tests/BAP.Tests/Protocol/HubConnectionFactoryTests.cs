@@ -45,6 +45,7 @@ public class HubConnectionFactoryTests
         public bool IsScanning => false;
 #pragma warning disable CS0067
         public event EventHandler<BleDeviceDiscoveredEventArgs>? DeviceDiscovered;
+        public event EventHandler<string>? ScanFailed;
 #pragma warning restore CS0067
         public Task StartScanningAsync(CancellationToken ct = default) => Task.CompletedTask;
         public Task StopScanningAsync() => Task.CompletedTask;

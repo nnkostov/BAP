@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -10,6 +11,13 @@ public partial class ConsoleViewModel : ObservableObject
 
     public void WriteLine(string text, ConsoleEntryLevel level = ConsoleEntryLevel.Info)
     {
+        // Hubs report from Bluetooth threads
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => WriteLine(text, level));
+            return;
+        }
+
         Entries.Add(new ConsoleEntry(DateTime.Now, text, level));
 
         // Keep last 500 entries

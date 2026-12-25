@@ -9,7 +9,7 @@
         <!-- Panel header -->
         <Border DockPanel.Dock="Top" Classes="panel-header">
             <DockPanel>
-                <Button DockPanel.Dock="Right" Content="Scan" Classes="accent"
+                <Button DockPanel.Dock="Right" Content="{Binding ScanLabel}" Classes="accent"
                         Command="{Binding ScanCommand}" />
                 <StackPanel Spacing="2">
                     <StackPanel Orientation="Horizontal" Spacing="8">
@@ -19,7 +19,7 @@
                                    Foreground="{StaticResource TextHBrush}"
                                    LetterSpacing="1.5" />
                     </StackPanel>
-                    <TextBlock Text="{Binding Hubs.Count, StringFormat='{}{0} connected'}"
+                    <TextBlock Text="{Binding ConnectedHubCount, StringFormat='{}{0} connected'}"
                                FontSize="11" Foreground="{StaticResource TextMutedBrush}"
                                Margin="11,0,0,0" />
                 </StackPanel>
@@ -55,16 +55,17 @@
                                     <DockPanel>
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
                                             <!-- Battery badge -->
-                                            <Border Classes="badge" Background="#1A10B981">
+                                            <Border Classes="badge" VerticalAlignment="Center" Background="#1A10B981" IsVisible="{Binding HasBattery}">
                                                 <TextBlock Text="{Binding BatteryLevel, StringFormat='{}{0:F0}%'}"
                                                            FontSize="11" FontWeight="SemiBold"
                                                            Foreground="{StaticResource SemanticGreenBrush}" />
                                             </Border>
-                                            <Button Content="Stop All" Classes="danger" FontSize="11" Padding="8,4"
+                                            <Button Content="Stop" Classes="ghost" FontSize="11" Padding="8,4"
                                                     Command="{Binding StopAllCommand}" />
                                         </StackPanel>
                                         <StackPanel Spacing="2">
                                             <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="Bold"
+                                                       TextTrimming="CharacterEllipsis"
                                                        Foreground="{StaticResource TextHBrush}" />
                                             <StackPanel Orientation="Horizontal" Spacing="8">
                                                 <TextBlock Text="{Binding TypeName}" FontSize="11"
@@ -99,16 +100,29 @@
                                                         Background="{StaticResource BgInputBrush}"
                                                         BorderBrush="{StaticResource BorderBrush}"
                                                         BorderThickness="1"
-                                                        IsVisible="{Binding HasUI}" MinWidth="130">
+                                                        IsVisible="{Binding HasUI}" Width="132">
                                                     <StackPanel Spacing="6">
                                                         <TextBlock Text="{Binding Id, StringFormat='Port {0}'}"
                                                                    FontSize="11" FontWeight="Bold"
                                                                    Foreground="{StaticResource AccentBlueBrush}" />
 
+                                                        <ComboBox ItemsSource="{x:Static vm:PortViewModel.Roles}"
+                                                                  SelectedItem="{Binding Role}"
+                                                                  IsVisible="{Binding HasRole}"
+                                                                  FontSize="11" Padding="8,3" MinHeight="0"
+                                                                  HorizontalAlignment="Stretch">
+                                                            <ComboBox.ItemTemplate>
+                                                                <DataTemplate DataType="vm:PortRole">
+                                                                    <TextBlock Text="{Binding Label}" />
+                                                                </DataTemplate>
+                                                            </ComboBox.ItemTemplate>
+                                                        </ComboBox>
+
                                                         <!-- Motor -->
                                                         <StackPanel IsVisible="{Binding IsMotor}" Spacing="4">
-                                                            <Slider Minimum="-100" Maximum="100"
-                                                                    Value="{Binding Speed}" Width="110"
+                                                            <Slider IsEnabled="{Binding Hub.CanDrive}"
+                                                                    Minimum="-100" Maximum="100"
+                                                                    Value="{Binding Speed}"
                                                                     TickFrequency="10" IsSnapToTickEnabled="True" />
                                                             <DockPanel>
                                                                 <Button DockPanel.Dock="Right" Content="Stop"
@@ -122,11 +136,12 @@
 
                                                         <!-- Switch -->
                                                         <StackPanel IsVisible="{Binding IsSwitch}"
+                                                                    IsEnabled="{Binding Hub.CanDrive}"
                                                                     Orientation="Horizontal" Spacing="4">
-                                                            <Button Content="◄" Classes="ghost"
+                                                            <Button Content="Left" Classes="ghost"
                                                                     Command="{Binding SwitchLeftCommand}"
                                                                     FontSize="11" Padding="8,4" />
-                                                            <Button Content="►" Classes="ghost"
+                                                            <Button Content="Right" Classes="ghost"
                                                                     Command="{Binding SwitchRightCommand}"
                                                                     FontSize="11" Padding="8,4" />
                                                         </StackPanel>
@@ -142,7 +157,7 @@
                                                         <!-- Light -->
                                                         <StackPanel IsVisible="{Binding IsLight}" Spacing="4">
                                                             <Slider Minimum="0" Maximum="100"
-                                                                    Value="{Binding Speed}" Width="110" />
+                                                                    Value="{Binding Speed}" />
                                                             <TextBlock Text="{Binding Speed, StringFormat='Brightness: {0}%'}"
                                                                        FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
                                                         </StackPanel>
@@ -151,6 +166,11 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
+
+                                    <Button Content="{Binding DisconnectLabel}" Classes="ghost"
+                                            IsVisible="{Binding IsConnected}"
+                                            Command="{Binding DisconnectCommand}"
+                                            FontSize="11" Padding="8,4" />
                                 </StackPanel>
                             </Border>
                         </DataTemplate>
